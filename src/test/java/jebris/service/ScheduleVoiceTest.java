@@ -31,6 +31,7 @@ public class ScheduleVoiceTest {
         duplicateAndConflict();
         notACommand();
         pendingExpires();
+        queryByRule();
         System.out.println("ScheduleVoiceTest passed");
     }
 
@@ -193,6 +194,34 @@ public class ScheduleVoiceTest {
         check(f.modelCalls == 4, "move without a new time goes to the model");
     }
 
+    static void queryByRule() {
+        Fixture f = new Fixture();   // 기준 2026-12-14(월) 10:00
+        f.add("축구", 2026, 12, 15, 18, 0);
+        Schedule clinic = f.add("병원", 2026, 12, 15, 9, 0);
+        f.add("영화", 2026, 12, 15, 0, 0).setStartAt(Schedule.unsetOn(LocalDate.of(2026, 12, 15)));
+        f.add("스터디", 2026, 12, 18, 19, 0);
+        f.add("발표", 2026, 12, 21, 14, 0);
+
+        AssistantReply r = f.say("내일 일정 뭐 있어?");
+        check("query_schedule".equals(r.getIntent()) && !r.isScheduleChanged(), "query intent");
+        check(r.getAnswer().startsWith("내일 일정은 3개예요.") && r.getAnswer().indexOf("병원") < r.getAnswer().indexOf("축구")
+                && r.getAnswer().contains("시간 미정 영화"), "lists tomorrow in order: " + r.getAnswer());
+        check("list".equals(r.getScheduleCard().get("kind")) && items(r.getScheduleCard()).size() == 3, "list card");
+
+        clinic.setStatus("DONE");
+        check(f.say("내일 뭐 있어").getAnswer().contains("완료한 일정은 1개"), "done ones are counted apart");
+        check(f.say("이번 주 일정 알려줘").getAnswer().contains("18일 금요일 오후 7시 스터디"), "week lists with days");
+        check(f.say("오늘 할 일 정리해줘").getAnswer().equals("오늘은 예정된 일정이 없어요."), "no schedule today");
+        check(f.say("다음 주 일정 확인해줘").getAnswer().contains("발표"), "next week");
+        check(f.modelCalls == 0, "date queries never call the model");
+
+        f.say("오늘 기분 어때?");
+        f.say("주말에 뭐 할까?");
+        f.say("어제 일정 뭐였어?");
+        f.say("금요일 7시에 회의 일정 추가해줘");
+        check(f.modelCalls == 4, "chat, past days and adds still go to the model");
+    }
+
     static void pendingExpires() {
         Fixture f = new Fixture();
         Schedule a = f.add("영어", 2026, 12, 16, 10, 0);
@@ -243,7 +272,8 @@ public class ScheduleVoiceTest {
                 @Override public List<Schedule> findBetween(long id, LocalDateTime from, LocalDateTime to) {
                     check(id == MEMBER, "read owner");
                     return rows.stream().filter(s -> !"CANCELED".equals(s.getStatus())
-                            && !s.getStartAt().isBefore(from) && s.getStartAt().isBefore(to)).map(Fixture::copy).toList();
+                            && !s.getStartAt().isBefore(from) && s.getStartAt().isBefore(to))
+                            .sorted(java.util.Comparator.comparing(Schedule::getStartAt)).map(Fixture::copy).toList();
                 }
                 @Override public Schedule findById(long id, long scheduleId) {
                     check(id == MEMBER, "find owner");

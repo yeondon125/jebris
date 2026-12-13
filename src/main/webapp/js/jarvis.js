@@ -179,7 +179,10 @@
             .catch(function (e) { if (e.message !== 'login') renderToday(null); });
     }
 
+    var todayItems = [];
+
     function renderToday(items, highlightNew) {
+        todayItems = items || [];
         var previous = {};
         todayList.querySelectorAll('[data-id]').forEach(function (li) { previous[li.getAttribute('data-id')] = true; });
         todayList.innerHTML = '';
@@ -203,10 +206,21 @@
             row.setAttribute('data-id', it.id);
             if (highlightNew && !previous[String(it.id)]) row.classList.add('flash');
 
+            var done = it.status === 'DONE';
+            var check = document.createElement('button');
+            check.type = 'button';
+            check.className = 't-check' + (done ? ' on' : '');
+            check.setAttribute('aria-label', done ? '예정으로 되돌리기' : '완료로 표시');
+            check.setAttribute('aria-pressed', done ? 'true' : 'false');
+            check.title = done ? '예정으로 되돌리기' : '완료';
+            check.textContent = '✓';
+            check.addEventListener('click', function () { toggleDone(it, check); });
+
             var time = document.createElement('div');
             time.className = 't-time';
             time.textContent = it.time;
             var body = document.createElement('div');
+            body.className = 't-body';
             var title = document.createElement('div');
             title.className = 't-title';
             title.textContent = it.title;
@@ -217,11 +231,164 @@
                 memo.textContent = it.memo;
                 body.appendChild(memo);
             }
+            var del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'icon-btn t-del';
+            del.setAttribute('aria-label', '일정 삭제');
+            del.title = '삭제';
+            del.textContent = '×';
+            del.addEventListener('click', function () { openDeleteModal(it, del); });
+            row.appendChild(check);
             row.appendChild(time);
             row.appendChild(body);
+            row.appendChild(del);
             todayList.appendChild(row);
         });
+        checkReminders();
     }
+
+    /** 다가오는 일정 변경 요청 (삭제·완료). 로그인이 풀렸으면 로그인 화면으로 보낸다. */
+    function postToday(params) {
+        var body = Object.keys(params).map(function (k) {
+            return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
+        }).join('&');
+        return fetch(ctx + '/api/today', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'Accept': 'application/json' },
+            body: body
+        }).then(function (res) {
+            if (res.status === 401) { location.href = ctx + '/login'; throw new Error('login'); }
+            return res.json();
+        });
+    }
+
+    function toggleDone(it, button) {
+        var next = it.status === 'DONE' ? 'PLANNED' : 'DONE';
+        button.disabled = true;
+        postToday({ action: 'status', id: it.id, status: next })
+            .then(function (data) {
+                if (data.ok) toast(next === 'DONE' ? '\'' + it.title + '\' 일정을 완료로 표시했어요.' : '예정으로 되돌렸어요.', 'ok');
+                else toast(data.error || '일정을 바꾸지 못했어요.', 'error');
+                loadToday(false);
+            })
+            .catch(function (e) {
+                if (e.message === 'login') return;
+                button.disabled = false;
+                toast('일정을 바꾸지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+            });
+    }
+
+    // ---------- 다가오는 일정 삭제 (가운데 확인 창) ----------
+    var deleteModal = $('deleteModal');
+    var deleteTarget = null;
+    var deleteOpener = null;
+
+    function openDeleteModal(it, opener) {
+        deleteTarget = it;
+        deleteOpener = opener;
+        $('deleteDesc').textContent = it.date + ' ' + it.time + ' · ' + it.title;
+        $('deleteOk').disabled = false;
+        deleteModal.hidden = false;
+        $('deleteCancel').focus();
+    }
+
+    function closeDeleteModal() {
+        if (deleteModal.hidden) return;
+        deleteModal.hidden = true;
+        deleteTarget = null;
+        if (deleteOpener && document.body.contains(deleteOpener)) deleteOpener.focus();
+        deleteOpener = null;
+    }
+
+    $('deleteCancel').addEventListener('click', closeDeleteModal);
+    deleteModal.addEventListener('click', function (e) { if (e.target === deleteModal) closeDeleteModal(); });
+    $('deleteOk').addEventListener('click', function () {
+        if (!deleteTarget) return;
+        var it = deleteTarget;
+        $('deleteOk').disabled = true;
+        postToday({ action: 'delete', id: it.id })
+            .then(function (data) {
+                closeDeleteModal();
+                toast(data.ok ? '일정을 삭제했어요.' : (data.error || '일정을 삭제하지 못했어요.'), data.ok ? 'ok' : 'error');
+                loadToday(false);
+            })
+            .catch(function (e) {
+                if (e.message === 'login') return;
+                closeDeleteModal();
+                toast('일정을 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+            });
+    });
+
+    // ---------- 일정 알림: 시작 10분 전에 알림 + 음성 ----------
+    //  다가오는 일정 목록(5분마다 새로 고침)으로 계산한다. 한 일정은 한 번만 알리고, 기록은 브라우저에 하루 동안 남긴다.
+    var REMIND_MINUTES = 10;
+    var REMIND_KEY = 'jebris.remind';
+    var REMINDED_KEY = 'jebris.reminded';
+    var remindToggle = $('remindToggle');
+
+    try { if (localStorage.getItem(REMIND_KEY) === '0') remindToggle.checked = false; } catch (e) { /* 무시 */ }
+
+    function parseLocal(v) {   // "2026-12-18T18:00[:00]" → 브라우저 시간 기준 Date
+        var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(v || '');
+        return m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5]).getTime() : NaN;
+    }
+
+    function readReminded() {
+        try { return JSON.parse(localStorage.getItem(REMINDED_KEY) || '{}') || {}; } catch (e) { return {}; }
+    }
+
+    function checkReminders() {
+        if (!remindToggle.checked || !todayItems.length) return;
+        var now = Date.now();
+        var reminded = readReminded();
+        var changed = false;
+        Object.keys(reminded).forEach(function (k) {
+            if (reminded[k] < now - 86400000) { delete reminded[k]; changed = true; }
+        });
+        todayItems.forEach(function (it) {
+            if (it.status !== 'PLANNED' || it.timeUnset) return;
+            var at = parseLocal(it.start);
+            var left = at - now;
+            if (isNaN(at) || left <= 0 || left > REMIND_MINUTES * 60000) return;
+            var key = it.id + '@' + it.start;   // 시간을 옮기면 다시 알린다
+            if (reminded[key]) return;
+            reminded[key] = at;
+            changed = true;
+            remind(it, Math.max(1, Math.round(left / 60000)));
+        });
+        if (changed) {
+            try { localStorage.setItem(REMINDED_KEY, JSON.stringify(reminded)); } catch (e) { /* 무시 */ }
+        }
+    }
+
+    function remind(it, minutes) {
+        var msg = minutes + '분 뒤에 \'' + it.title + '\' 일정이 있어요.';
+        toast('⏰ ' + msg, 'ok');
+        var row = todayList.querySelector('[data-id="' + it.id + '"]');
+        if (row) { row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash'); }
+        if (window.Notification && Notification.permission === 'granted') {
+            try { new Notification('제브리스 일정 알림', { body: msg + (it.memo ? ' ' + it.memo : ''), tag: 'jebris-' + it.id }); } catch (e) { /* 무시 */ }
+        }
+        // 듣거나 말하는 중이 아닐 때만 소리 내어 알린다
+        if (voiceToggle.checked && !busy && !listening && !audio && core.getAttribute('data-state') === 'idle') {
+            sayShort(msg, function () { /* 끝 */ });
+        }
+    }
+
+    function askNotifyPermission() {
+        if (window.Notification && Notification.permission === 'default') {
+            try { Notification.requestPermission(); } catch (e) { /* 무시 */ }
+        }
+    }
+
+    remindToggle.addEventListener('change', function () {
+        try { localStorage.setItem(REMIND_KEY, remindToggle.checked ? '1' : '0'); } catch (e) { /* 무시 */ }
+        if (remindToggle.checked) { askNotifyPermission(); checkReminders(); }
+    });
+    // 알림 권한은 사용자가 화면을 누를 때만 물을 수 있다
+    document.addEventListener('pointerdown', function () { if (remindToggle.checked) askNotifyPermission(); }, { once: true });
+    setInterval(checkReminders, 20000);
+    setInterval(function () { if (!document.hidden) loadToday(false); }, 5 * 60000);
 
     function li(cls, text) {
         var el = document.createElement('li');
@@ -539,11 +706,14 @@
     // 입력창 밖에서 Space를 누르면 말하기 시작/멈춤
     document.addEventListener('keydown', function (e) {
         var tag = (document.activeElement && document.activeElement.tagName) || '';
-        if (e.code === 'Space' && !e.repeat && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && tag !== 'BUTTON') {
+        if (e.code === 'Space' && !e.repeat && deleteModal.hidden && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && tag !== 'BUTTON') {
             e.preventDefault();
             micBtn.click();
         }
-        if (e.key === 'Escape') stopAudio();
+        if (e.key === 'Escape') {
+            if (!deleteModal.hidden) { closeDeleteModal(); return; }
+            stopAudio();
+        }
     });
 
     // ---------- 호출: 동작(웹캠 제스처) / 소리(박수 소리) + 제스처 → 기능 연결 ----------

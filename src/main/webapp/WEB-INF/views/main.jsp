@@ -80,6 +80,11 @@
             <span class="switch-track"><span class="switch-thumb"></span></span>
             <span>“자비스”라고 부르면 듣기</span>
         </label>
+        <label class="switch">
+            <input type="checkbox" id="remindToggle" checked>
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+            <span>일정 10분 전에 알려 주기</span>
+        </label>
 
         <p class="warn" id="speechWarn" hidden>이 브라우저는 음성 인식을 지원하지 않아요. 크롬이나 엣지에서 열거나, 위 입력창을 사용해 주세요.</p>
         <% if (dbError) { %>
@@ -167,5 +172,18 @@
             </section>
     </div>
 </main>
+
+<!-- 다가오는 일정 삭제 확인 -->
+<div class="modal-backdrop" id="deleteModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="deleteTitle" aria-describedby="deleteDesc">
+        <h3 id="deleteTitle">이 일정을 삭제할까요?</h3>
+        <p class="modal-desc" id="deleteDesc"></p>
+        <p class="modal-note">삭제하면 되돌릴 수 없어요.</p>
+        <div class="modal-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="deleteCancel">취소</button>
+            <button type="button" class="btn btn-danger btn-sm" id="deleteOk">삭제</button>
+        </div>
+    </div>
+</div>
 </body>
 </html>

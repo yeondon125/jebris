@@ -173,6 +173,17 @@ select { color-scheme: dark; cursor: pointer; }
 .today-item .t-time { font-family: var(--mono); font-size: 13px; color: var(--accent); min-width: 44px; padding-top: 1px; }
 .today-item .t-title { font-weight: 600; }
 .today-item .t-memo { font-size: 12px; color: var(--muted); }
+.today-item .t-body { flex: 1; min-width: 0; }
+.today-item .t-check {
+    flex: none; width: 20px; height: 20px; margin-top: 0; padding: 0; border-radius: 50%;
+    border: 1.5px solid var(--line-2); background: transparent; color: transparent;
+    font-size: 12px; line-height: 17px; font-weight: 700; cursor: pointer; transition: all .15s;
+}
+.today-item .t-check:hover { border-color: var(--ok); color: var(--ok); }
+.today-item .t-check.on { background: var(--ok); border-color: var(--ok); color: #06231a; }
+.today-item .t-check:disabled { opacity: .5; cursor: default; }
+.today-item .t-del { flex: none; width: 26px; height: 26px; font-size: 18px; margin: -3px -2px 0 0; opacity: .55; }
+.today-item:hover .t-del, .today-item .t-del:focus-visible { opacity: 1; }
 .today-item.done .t-title { color: var(--dim); text-decoration: line-through; }
 .today-item.done .t-time { color: var(--dim); }
 .today-item.overdue .t-time { color: var(--warn); }
@@ -489,3 +500,13 @@ body[data-state=wake] .state-label { color: #ffffff; }
 @media (max-width: 1180px) {
     .right-col .chat-panel { height: auto; min-height: 320px; }
 }
+
+/* 가운데 확인 창 */
+.modal-backdrop { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(3, 8, 16, 0.66); backdrop-filter: blur(3px); }
+.modal-backdrop[hidden] { display: none; }
+.modal { width: 100%; max-width: 360px; padding: 22px 22px 18px; border-radius: 16px; border: 1px solid var(--line-2); background: var(--panel-solid); box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5); animation: modalIn .16s ease; }
+.modal h3 { margin: 0 0 10px; font-size: 17px; }
+.modal-desc { margin: 0 0 6px; font-weight: 600; word-break: break-all; }
+.modal-note { margin: 0 0 18px; font-size: 13px; color: var(--muted); }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+@keyframes modalIn { from { opacity: 0; transform: translateY(6px) scale(.98); } to { opacity: 1; transform: none; } }

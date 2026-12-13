@@ -39,6 +39,16 @@ final class ScheduleVoice {
     private static final Pattern COMPLETE_VERB = Pattern.compile("완료|끝났|끝냈|다\\s*했|마쳤");
     private static final Pattern UNDO = Pattern.compile("되돌리|되돌려|실행\\s*취소|원래대로");
     private static final Pattern SCHEDULE_WORD = Pattern.compile("일정|약속|스케줄");
+    // 일정 조회: "내일 일정 뭐 있어?", "이번 주 일정 알려줘", "오늘 할 일 정리해줘"
+    private static final Pattern QUERY_NOUN = Pattern.compile("일정|약속|스케줄|할\\s*일|예정");
+    private static final Pattern QUERY_ASK = Pattern.compile(
+            "뭐|무슨|뭔|있어|있나|있니|있냐|있을까|있는지|있지|알려|보여|말해|읊어|확인|정리|브리핑|몇\\s*개|어때|어떻게\\s*돼");
+    private static final Pattern WHAT_IS_ON = Pattern.compile("뭐\\s*있|무슨\\s*일");
+    private static final Pattern ADD_VERB = Pattern.compile("추가|등록|잡아|잡아줘|넣어|기억해|만들어|저장");
+    /** 규칙으로 날짜를 못 정하는 표현. 이런 말은 flash-next에 맡긴다. */
+    private static final Pattern UNPARSED_DATE = Pattern.compile("어제|그제|그저께|엊그제|작년|내년|올해|지난달|저번\\s*달");
+    private static final Pattern MONTH_ONLY = Pattern.compile("(\\d{1,2})\\s*월(?!\\s*\\d)");
+    static final int MAX_LISTED = 10;
     /** "(을|를) ... (으)로 옮겨줘"의 '로' */
     private static final Pattern TO = Pattern.compile("(으로|로)\\s*(?=옮|바꿔|바꾸|변경|미뤄|미루|당겨|당기|늦춰|연기|수정|해)");
     private static final Pattern SHIFT = Pattern.compile(
@@ -55,6 +65,7 @@ final class ScheduleVoice {
             "해줘", "해", "줘", "주세요", "그리고", "나", "내", "제", "방금", "그", "이", "저", "하는", "있는", "잡힌", "잡은");
 
     private static final DateTimeFormatter CARD_DATE = DateTimeFormatter.ofPattern("M월 d일(E)", Locale.KOREAN);
+    private static final DateTimeFormatter DAY_ONLY = DateTimeFormatter.ofPattern("d일 EEEE", Locale.KOREAN);
     private static final DateTimeFormatter SPOKEN_DATE = DateTimeFormatter.ofPattern("M월 d일 EEEE", Locale.KOREAN);
 
     private record Change(LocalDate date, ScheduleTime.Time time, int shiftMinutes) {
@@ -123,6 +134,10 @@ final class ScheduleVoice {
                 }
                 if (UNDO.matcher(text).find()) {
                     return Optional.of(undo(st, now));
+                }
+                Optional<AssistantReply> listed = query(memberId, text, now);
+                if (listed.isPresent()) {
+                    return listed;
                 }
                 return command(memberId, st, text, now);
             } catch (SQLException e) {
@@ -247,6 +262,80 @@ final class ScheduleVoice {
     }
 
     // ------------------------------------------------------------------ 수정·취소·완료
+
+    // ------------------------------------------------------------------ 일정 조회
+
+    /** 날짜로 정할 수 있는 일정 조회는 flash-next 없이 바로 답한다 (ADR-014). 기간이 없으면 오늘. */
+    private Optional<AssistantReply> query(long memberId, String text, LocalDateTime now) throws SQLException {
+        if (action(text) != null || ADD_VERB.matcher(text).find() || !QUERY_ASK.matcher(text).find()
+                || UNPARSED_DATE.matcher(text).find()) {
+            return Optional.empty();
+        }
+        LocalDate today = now.toLocalDate();
+        ScheduleTime.DateRange range = ScheduleTime.findDate(text, today);
+        Matcher month = MONTH_ONLY.matcher(text);
+        if (range == null && month.find()) {
+            int mm = Integer.parseInt(month.group(1));
+            if (mm < 1 || mm > 12) {
+                return Optional.empty();
+            }
+            LocalDate first = LocalDate.of(today.getYear(), mm, 1);
+            if (first.plusMonths(1).isBefore(today.withDayOfMonth(1))) {
+                first = first.plusYears(1);
+            }
+            range = new ScheduleTime.DateRange(first, first.plusMonths(1), true);
+        }
+        if (!QUERY_NOUN.matcher(text).find() && !(range != null && WHAT_IS_ON.matcher(text).find())) {
+            return Optional.empty();
+        }
+        if (range == null) {
+            range = new ScheduleTime.DateRange(today, today.plusDays(1), false);
+        }
+        List<Schedule> found = dao.findBetween(memberId, range.from().atStartOfDay(), range.to().atStartOfDay());
+        List<Schedule> planned = found.stream().filter(s -> "PLANNED".equals(s.getStatus())).toList();
+        long done = found.size() - planned.size();
+        boolean oneDay = range.exact();
+        String label = rangeLabel(range, today);
+
+        StringBuilder answer = new StringBuilder();
+        if (planned.isEmpty()) {
+            answer.append(label).append(switch (label) {
+                case "오늘", "내일" -> "은";
+                case "모레" -> "는";
+                default -> label.endsWith("까지") ? "는" : "에는";
+            }).append(" 예정된 일정이 없어요.");
+        } else {
+            answer.append(label).append(" 일정은 ").append(planned.size()).append("개예요. ");
+            List<String> spokenItems = new ArrayList<>();
+            for (Schedule s : planned.subList(0, Math.min(3, planned.size()))) {
+                String when = s.isTimeUnset() ? "시간 미정" : spokenTime(s.getStartAt().toLocalTime());
+                spokenItems.add((oneDay ? "" : s.getStartAt().format(DAY_ONLY) + " ") + when + " " + s.getTitle());
+            }
+            answer.append(String.join(", ", spokenItems));
+            answer.append(planned.size() > 3 ? " 외에 " + (planned.size() - 3) + "개가 더 있어요." : "이에요.");
+        }
+        if (done > 0) {
+            answer.append(" 완료한 일정은 ").append(done).append("개예요.");
+        }
+        AssistantReply reply = reply("query_schedule", answer.toString());
+        if (!found.isEmpty()) {
+            List<Schedule> shown = new ArrayList<>(planned);
+            shown.addAll(found.stream().filter(s -> !"PLANNED".equals(s.getStatus())).toList());
+            reply.setScheduleCard(card("list", "query", shown.subList(0, Math.min(MAX_LISTED, shown.size())), List.of(), false));
+        }
+        return Optional.of(reply);
+    }
+
+    private static String rangeLabel(ScheduleTime.DateRange r, LocalDate today) {
+        if (r.exact()) {
+            long days = java.time.temporal.ChronoUnit.DAYS.between(today, r.from());
+            if (days == 0) return "오늘";
+            if (days == 1) return "내일";
+            if (days == 2) return "모레";
+            return r.from().format(SPOKEN_DATE);
+        }
+        return r.from().format(CARD_DATE) + "부터 " + r.to().minusDays(1).format(CARD_DATE) + "까지";
+    }
 
     private Optional<AssistantReply> command(long memberId, State st, String text, LocalDateTime now) throws SQLException {
         if (text.endsWith("?")) {
